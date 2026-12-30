@@ -73,6 +73,10 @@
           <span class="nav-icon">⚙</span>
           <span class="nav-text">设置与声卡</span>
         </button>
+        <button class="nav-item sponsor-nav-item" id="btn-open-about">
+          <span class="nav-icon">☕</span>
+          <span class="nav-text">赞赏与联系作者</span>
+        </button>
       </div>
     </aside>
 
@@ -308,6 +312,31 @@
               <button id="btn-save-dirs" class="primary-btn">保存目录并重新扫描</button>
             </div>
           </div>
+
+          <div class="setting-card">
+            <h3>☕ 关于润音 · 赞赏与联系作者</h3>
+            <p class="setting-desc">润音 RunYin 是一款基于纯 Rust + Tauri v2 的免费开源本地无损播放器（MIT 协议，无广告、无遥测）。欢迎交流本地无损曲库、反馈建议，或请作者喝杯咖啡支持持续迭代！</p>
+            <div class="about-link-row" style="margin-bottom:14px">
+              <button class="primary-btn btn-sm" data-open-url="https://github.com/liuccc6/RunYin">⭐ 访问 GitHub 开源主页</button>
+              <button class="secondary-btn btn-sm" data-open-url="https://github.com/liuccc6/RunYin/releases">📥 检查新版发布 (Releases)</button>
+            </div>
+            <div class="qr-grid">
+              <div class="qr-card">
+                <div class="qr-img-frame">
+                  <img src="assets/wechat_contact.jpg" alt="微信联系作者" />
+                </div>
+                <div class="qr-title">💬 微信联系作者</div>
+                <div class="qr-desc">Bug 反馈 · 功能建议 · 无损交流</div>
+              </div>
+              <div class="qr-card">
+                <div class="qr-img-frame">
+                  <img src="assets/wechat_reward.jpg" alt="川的赞赏码" />
+                </div>
+                <div class="qr-title">☕ 请作者喝杯咖啡</div>
+                <div class="qr-desc">川 的赞赏码 · 感谢您的支持</div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </main>
@@ -501,6 +530,45 @@
         <div class="edit-modal-actions">
           <button id="btn-cancel-edit-track" class="secondary-btn">取消</button>
           <button id="btn-save-edit-track" class="primary-btn">✓ 保存并写入本地标签</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- About / Sponsor & Contact Author Modal -->
+    <div id="about-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-md">
+        <div class="modal-head">
+          <div>
+            <h3>☕ 赞赏与联系作者 · 润音 RunYin v1.1.0</h3>
+            <div class="muted-sm">献给喜欢把音乐留在本地、热爱真无损音质的听歌党 · 纯 Rust 免费开源</div>
+          </div>
+          <button class="icon-btn" id="btn-close-about-modal">✕</button>
+        </div>
+        <p class="about-intro">
+          润音由作者业余时间用心打磨，遵循 <b>MIT 协议永久免费开源</b>，绝无广告、绝无账号绑定与隐私收集。如果它让你的本地 FLAC / WAV / APE / DTS 无损曲库更好听了，欢迎在 GitHub 点亮一颗 Star，或者扫码交流与赞赏支持！
+        </p>
+        <div class="qr-grid" style="margin: 14px 0 16px;">
+          <div class="qr-card">
+            <div class="qr-img-frame">
+              <img src="assets/wechat_contact.jpg" alt="微信联系作者" />
+            </div>
+            <div class="qr-title">💬 微信联系作者</div>
+            <div class="qr-desc">反馈问题 · 提新功能想法 · 听歌交流</div>
+          </div>
+          <div class="qr-card">
+            <div class="qr-img-frame">
+              <img src="assets/wechat_reward.jpg" alt="川的赞赏码" />
+            </div>
+            <div class="qr-title">☕ 请作者喝杯咖啡</div>
+            <div class="qr-desc">微信扫码赞赏 · 感谢您的每一份鼓励</div>
+          </div>
+        </div>
+        <div class="about-link-row" style="justify-content: space-between;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="primary-btn btn-sm" data-open-url="https://github.com/liuccc6/RunYin">⭐ GitHub 开源主页</button>
+            <button class="secondary-btn btn-sm" data-open-url="https://github.com/liuccc6/RunYin/releases">📥 下载最新版</button>
+          </div>
+          <button class="secondary-btn btn-sm" id="btn-about-ok">关闭</button>
         </div>
       </div>
     </div>

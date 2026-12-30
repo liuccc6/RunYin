@@ -1668,6 +1668,13 @@
   $('#btn-lrc-research').addEventListener('click', runLyricSearch);
   $('#btn-shortcuts').addEventListener('click', () => $('#shortcuts-modal').classList.remove('hidden'));
   $('#btn-close-shortcuts').addEventListener('click', () => $('#shortcuts-modal').classList.add('hidden'));
+  $('#btn-open-about').addEventListener('click', () => $('#about-modal').classList.remove('hidden'));
+  $('#btn-close-about-modal').addEventListener('click', () => $('#about-modal').classList.add('hidden'));
+  $('#btn-about-ok').addEventListener('click', () => $('#about-modal').classList.add('hidden'));
+  $$('[data-open-url]').forEach(btn => btn.addEventListener('click', () => {
+    const url = btn.dataset.openUrl;
+    if (url) invoke('open_in_system_browser', { url }).catch(() => {});
+  }));
 
   // Close Confirmation Modal
   $('#btn-close-modal-cancel').addEventListener('click', () => $('#close-modal').classList.add('hidden'));
@@ -1900,6 +1907,7 @@
     if (e.key === 'Escape') {
       $('#lrc-modal').classList.add('hidden');
       $('#edit-track-modal').classList.add('hidden');
+      $('#about-modal').classList.add('hidden');
       $('#shortcuts-modal').classList.add('hidden');
       $('#close-modal').classList.add('hidden');
       $('#queue-drawer').classList.add('hidden');

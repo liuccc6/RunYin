@@ -193,22 +193,45 @@ pub fn resolve_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
 
     let dir_str = exe_dir.to_string_lossy().to_lowercase();
-    let base = if dir_str.ends_with(r"\target\debug")
+    let is_dev_build = dir_str.ends_with(r"\target\debug")
         || dir_str.ends_with(r"\target\release")
         || dir_str.contains(r"\target\debug\deps")
-        || dir_str.contains(r"\target\release\deps")
-    {
-        exe_dir
+        || dir_str.contains(r"\target\release\deps");
+
+    let data_dir = if is_dev_build {
+        let base = exe_dir
             .ancestors()
             .find(|a| a.join("Cargo.toml").exists())
             .map(|p| p.to_path_buf())
-            .unwrap_or(exe_dir)
+            .unwrap_or(exe_dir);
+        base.join("data")
     } else {
-        // Portable mode: store data/ right beside RunYin.exe
-        exe_dir
+        // Installed mode (Inno Setup creates installed.flag, or installed under Program Files / non-writable dir):
+        // Store user data cleanly in %APPDATA%\RunYin so upgrades never wipe settings & UAC never blocks writes.
+        let is_installed = exe_dir.join("installed.flag").exists()
+            || dir_str.contains(r"\program files");
+        let portable_dir = exe_dir.join("data");
+        let portable_writable = if is_installed {
+            false
+        } else {
+            fs::create_dir_all(&portable_dir).is_ok()
+                && fs::write(portable_dir.join(".write_probe"), b"ok")
+                    .map(|_| {
+                        let _ = fs::remove_file(portable_dir.join(".write_probe"));
+                        true
+                    })
+                    .unwrap_or(false)
+        };
+
+        if portable_writable {
+            portable_dir
+        } else if let Ok(appdata) = std::env::var("APPDATA") {
+            PathBuf::from(appdata).join("RunYin")
+        } else {
+            portable_dir
+        }
     };
 
-    let data_dir = base.join("data");
     let _ = fs::create_dir_all(data_dir.join("cache").join("covers"));
     data_dir
 }
