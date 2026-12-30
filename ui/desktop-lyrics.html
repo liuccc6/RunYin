@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>润音 · 桌面歌词</title>
+  <style>
+    :root {
+      --lrc-played: #ff4d5a;
+      --lrc-unplayed: #f1f5f9;
+      --prog: 0%;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%;
+      background: transparent !important;
+      overflow: hidden;
+      font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    }
+    /* Completely frameless & borderless — zero window box effect! */
+    .shell {
+      width: 100%; height: 100%;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 4px 16px 8px;
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+    }
+    /* Floating compact pill toolbar ONLY on hover when unlocked (no outer window frame) */
+    .toolbar {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 3px 10px;
+      border-radius: 99px;
+      background: rgba(14, 16, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.16s ease;
+      margin-bottom: 5px;
+      max-width: 96%;
+    }
+    body:not(.locked) .shell:hover .toolbar {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .song-info {
+      font-size: 11px; color: rgba(255,255,255,0.82);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      max-width: 220px; cursor: grab;
+    }
+    .btns { display: flex; gap: 3px; align-items: center; }
+    .tbtn {
+      border: none; background: rgba(255,255,255,0.12); color: #fff;
+      border-radius: 99px; padding: 2px 8px; font-size: 11.5px;
+      cursor: pointer; font-family: inherit; transition: background 0.13s;
+    }
+    .tbtn:hover { background: var(--lrc-played); }
+
+    /* Two-layer razor-sharp karaoke sweep (played vs unplayed color) */
+    .karaoke-stage {
+      max-width: 100%;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      cursor: grab;
+      padding: 6px 14px;
+    }
+    .karaoke-wrap {
+      position: relative;
+      display: inline-block;
+      font-size: 30px;
+      font-weight: 800;
+      line-height: 1.35;
+      white-space: nowrap;
+      max-width: 100%;
+      letter-spacing: 0.4px;
+    }
+    .k-base {
+      display: inline-block;
+      color: var(--lrc-unplayed);
+      -webkit-text-stroke: 3px rgba(0, 0, 0, 0.78);
+      paint-order: stroke fill;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
+    }
+    .k-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      color: var(--lrc-played);
+      -webkit-text-stroke: 3px rgba(0, 0, 0, 0.78);
+      paint-order: stroke fill;
+      clip-path: inset(-4px calc(100% - var(--prog, 0%)) -4px -4px);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .next-line {
+      font-size: 14.5px; font-weight: 600;
+      color: var(--lrc-unplayed);
+      opacity: 0.88;
+      -webkit-text-stroke: 2px rgba(0, 0, 0, 0.74);
+      paint-order: stroke fill;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+      margin-top: 2px;
+      padding: 2px 10px;
+      max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      cursor: grab;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" data-tauri-drag-region>
+    <div class="toolbar">
+      <span id="song-info" class="song-info" data-tauri-drag-region>润音 · 桌面歌词（拖动文字移动）</span>
+      <div class="btns">
+        <button class="tbtn" id="b-prev" title="上一首">⏮</button>
+        <button class="tbtn" id="b-play" title="播放/暂停">⏯</button>
+        <button class="tbtn" id="b-next" title="下一首">⏭</button>
+        <button class="tbtn" id="b-theme" title="切换歌词双色预设">🎨</button>
+        <button class="tbtn" id="b-sm" title="缩小字号">A-</button>
+        <button class="tbtn" id="b-lg" title="放大字号">A+</button>
+        <button class="tbtn" id="b-lock" title="鼠标穿透锁定（可在托盘右键解锁）">🔒</button>
+        <button class="tbtn" id="b-close" title="关闭桌面歌词">✕</button>
+      </div>
+    </div>
+    <div class="karaoke-stage" data-tauri-drag-region>
+      <div id="cur-line" class="karaoke-wrap" data-tauri-drag-region>
+        <span id="cur-base" class="k-base" data-tauri-drag-region>♪ 润音 · 等待播放</span>
+        <span id="cur-fill" class="k-fill" aria-hidden="true">♪ 润音 · 等待播放</span>
+      </div>
+    </div>
+    <div id="next-line" class="next-line" data-tauri-drag-region></div>
+  </div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+    const { listen } = window.__TAURI__.event;
+    const PRESETS = [
+      { id: 'coral', played: '#ff4d5a', unplayed: '#f1f5f9' },
+      { id: 'sky', played: '#38bdf8', unplayed: '#e2e8f0' },
+      { id: 'emerald', played: '#10b981', unplayed: '#e6f4ee' },
+      { id: 'gold', played: '#fbbf24', unplayed: '#f5ecd7' },
+      { id: 'sakura', played: '#f472b6', unplayed: '#fff1f2' },
+      { id: 'cyber', played: '#c084fc', unplayed: '#a5f3fc' },
+    ];
+
+    let curTheme = 'coral';
+    let fontSize = 30;
+    let playing = false;
+    let karaoke = true;
+    let lineStart = 0;
+    let lineEnd = 0;
+    let anchorTime = 0;
+    let anchorPerf = performance.now();
+
+    const root = document.documentElement;
+    const curWrap = document.getElementById('cur-line');
+    const curBase = document.getElementById('cur-base');
+    const curFill = document.getElementById('cur-fill');
+    const nextEl = document.getElementById('next-line');
+
+    function setColors(played, unplayed) {
+      if (played) root.style.setProperty('--lrc-played', played);
+      if (unplayed) root.style.setProperty('--lrc-unplayed', unplayed);
+    }
+
+    function applyPayload(p) {
+      if (!p) return;
+      document.body.classList.toggle('locked', !!p.locked);
+      if (p.theme) curTheme = p.theme;
+      setColors(p.played_color || '#ff4d5a', p.unplayed_color || '#f1f5f9');
+      karaoke = p.karaoke !== false;
+      playing = !!p.playing;
+      lineStart = Number(p.line_start || 0);
+      lineEnd = Number(p.line_end || 0);
+      anchorTime = Number(p.current_time || 0);
+      anchorPerf = performance.now();
+
+      if (p.title) {
+        document.getElementById('song-info').textContent = `♪ ${p.title} — ${p.artist}`;
+      }
+      const cur = p.current_line || (p.title ? `${p.title} - ${p.artist}` : '♪ 润音 · 等待播放');
+      if (curBase.textContent !== cur) {
+        curBase.textContent = cur;
+        curFill.textContent = cur;
+      }
+      nextEl.textContent = p.next_line || '';
+      document.getElementById('b-play').textContent = playing ? '⏸' : '▶';
+      updateProgress();
+    }
+
+    function updateProgress() {
+      if (!karaoke || lineEnd <= lineStart) {
+        curFill.style.setProperty('--prog', karaoke ? '0%' : '100%');
+        return;
+      }
+      const elapsedSinceAnchor = playing ? Math.min(2.5, (performance.now() - anchorPerf) / 1000) : 0;
+      const nowT = anchorTime + elapsedSinceAnchor;
+      const pct = Math.max(0, Math.min(100, ((nowT - lineStart) / (lineEnd - lineStart)) * 100));
+      curFill.style.setProperty('--prog', pct.toFixed(2) + '%');
+    }
+
+    function animLoop() {
+      if (playing && karaoke && lineEnd > lineStart) {
+        updateProgress();
+      }
+      requestAnimationFrame(animLoop);
+    }
+    requestAnimationFrame(animLoop);
+
+    listen('desktop-lyrics-update', (ev) => applyPayload(ev.payload));
+    listen('desktop-lyrics-status', (ev) => {
+      document.body.classList.toggle('locked', !!ev.payload?.locked);
+    });
+
+    invoke('get_desktop_lyrics_state').then(applyPayload).catch(() => {});
+
+    document.getElementById('b-prev').onclick = () => invoke('remote_control', { cmd: 'prev' });
+    document.getElementById('b-play').onclick = () => invoke('remote_control', { cmd: 'toggle' });
+    document.getElementById('b-next').onclick = () => invoke('remote_control', { cmd: 'next' });
+    document.getElementById('b-theme').onclick = () => {
+      const idx = PRESETS.findIndex(x => x.id === curTheme);
+      const next = PRESETS[(idx + 1) % PRESETS.length];
+      curTheme = next.id;
+      setColors(next.played, next.unplayed);
+      invoke('set_lyrics_style', {
+        theme: next.id,
+        playedColor: next.played,
+        unplayedColor: next.unplayed,
+        karaoke,
+      });
+    };
+    document.getElementById('b-sm').onclick = () => {
+      fontSize = Math.max(18, fontSize - 3);
+      curWrap.style.fontSize = fontSize + 'px';
+    };
+    document.getElementById('b-lg').onclick = () => {
+      fontSize = Math.min(48, fontSize + 3);
+      curWrap.style.fontSize = fontSize + 'px';
+    };
+    document.getElementById('b-lock').onclick = () => invoke('set_desktop_lyrics_locked', { locked: true });
+    document.getElementById('b-close').onclick = () => invoke('toggle_desktop_lyrics');
+  </script>
+</body>
+</html>

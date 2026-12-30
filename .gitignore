@@ -1,0 +1,24 @@
+# Rust & Tauri build artifacts
+/target/
+/gen/
+**/*.rs.bk
+*.pdb
+
+# Portable release packaging & local user data (never commit personal libraries/caches)
+/release/
+/data/
+*.exe
+*.msi
+*.nsis
+
+# Local Cargo mirror override (e.g. rsproxy in mainland China — keep local only)
+.cargo/config.toml
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.vscode/
+.idea/
