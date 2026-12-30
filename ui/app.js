@@ -61,13 +61,17 @@
     lastDeskSyncMs: 0,
     lrcModalTrackId: null,
     editingSiteId: null,
+    editingTrack: null,
+    editingCoverBase64: null,
+    coverBust: new Map(),
   };
 
   let toastTimer = null;
   let draggingSeek = false;
 
   function coverUrl(id, thumb = false) {
-    return `http://cover.localhost/${id}${thumb ? '_sm' : ''}`;
+    const bust = state.coverBust.get(id);
+    return `http://cover.localhost/${id}${thumb ? '_sm' : ''}${bust ? `?v=${bust}` : ''}`;
   }
 
   function toast(msg) {
@@ -1194,6 +1198,7 @@
       <button class="ctx-item" data-c="play">▶ 立即播放</button>
       <button class="ctx-item" data-c="next">⏭ 下一首播放</button>
       <button class="ctx-item" data-c="fav">${isFav ? '💔 取消喜欢' : '❤️ 加入我喜欢的'}</button>
+      <button class="ctx-item" data-c="edit_meta">✎ 编辑歌曲信息 / 封面</button>
       <button class="ctx-item" data-c="lrc">🔍 切换/校准歌词</button>
       <button class="ctx-item" data-c="by_artist">◎ 查看「${escapeHtml(tr.artist)}」全部歌曲</button>
       <button class="ctx-item" data-c="by_album">◉ 查看专辑「${escapeHtml(tr.album)}」</button>
@@ -1222,6 +1227,7 @@
         renderQueueDrawer();
         toast(`已将「${tr.title}」插队到下一首`);
       } else if (cmd === 'fav') toggleFavorite(tr.id);
+      else if (cmd === 'edit_meta') openEditTrackModal(tr);
       else if (cmd === 'lrc') openLyricModal(tr);
       else if (cmd === 'by_artist') switchView('artists', { type: 'artist', value: tr.artist });
       else if (cmd === 'by_album') switchView('albums', { type: 'album', value: tr.album });
@@ -1238,6 +1244,78 @@
         await confirmAndDeleteTrack(tr.path, `${tr.artist} - ${tr.title}`, tr.size_mb || 0);
       }
     };
+  }
+
+  // ===== Direct Track Metadata & Cover Editor =====
+  function openEditTrackModal(tr) {
+    if (!tr) return toast('请先选择一首歌曲');
+    state.editingTrack = tr;
+    state.editingCoverBase64 = null;
+    $('#edit-track-file-info').textContent = `${tr.filename} · ${tr.codec} · ${fmtSizeMb(tr.size_mb)}`;
+    $('#edit-title').value = tr.title || '';
+    $('#edit-artist').value = tr.artist === '未知艺术家' ? '' : (tr.artist || '');
+    $('#edit-album').value = tr.album === '单曲' ? '' : (tr.album || '');
+    $('#edit-rename-file').checked = true;
+    $('#edit-cover-preview').src = coverUrl(tr.id, false);
+    $('#edit-cover-file').value = '';
+    $('#edit-track-modal').classList.remove('hidden');
+    setTimeout(() => $('#edit-title').focus(), 60);
+  }
+
+  async function saveEditTrackModal() {
+    const tr = state.editingTrack;
+    if (!tr) return;
+    const title = $('#edit-title').value.trim();
+    const artist = $('#edit-artist').value.trim();
+    const album = $('#edit-album').value.trim();
+    const renameFile = $('#edit-rename-file').checked;
+    if (!title) return toast('歌曲名称不能为空');
+
+    const btn = $('#btn-save-edit-track');
+    btn.disabled = true;
+    btn.textContent = '保存中...';
+    try {
+      const res = await invoke('edit_track_metadata', {
+        req: {
+          id: tr.id,
+          title,
+          artist,
+          album,
+          rename_file: renameFile,
+          cover_base64: state.editingCoverBase64,
+        },
+      });
+      if (res.cover_updated || res.renamed) {
+        const now = Date.now();
+        state.coverBust.set(res.old_id, now);
+        state.coverBust.set(res.new_id, now);
+      }
+      await loadLibrary(false);
+      const updated = state.trackMap.get(res.new_id) || res.track;
+      if (updated) {
+        state.queue = state.queue.map(q => (q.id === res.old_id ? updated : q));
+        if (state.currentTrack && state.currentTrack.id === res.old_id) {
+          state.currentTrack = updated;
+          const cUrl = coverUrl(updated.id, false);
+          $('#bar-cover').src = cUrl;
+          $('#big-cover').src = cUrl;
+          $('#bar-title').textContent = updated.title;
+          $('#bar-artist').textContent = `${updated.artist} · ${updated.album}`;
+          $('#big-title').textContent = updated.title;
+          $('#big-artist').textContent = `${updated.artist} — ${updated.album}`;
+          $('#lyrics-ambient-bg').style.backgroundImage = `url("${cUrl}")`;
+          pushDesktopLyricsNow(true);
+        }
+        renderQueueDrawer();
+      }
+      $('#edit-track-modal').classList.add('hidden');
+      toast(`✓ 已保存「${artist ? `${artist} - ` : ''}${title}」${res.renamed ? '并同步重命名文件' : ''}`);
+    } catch (err) {
+      toast('保存失败：' + err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✓ 保存并写入本地标签';
+    }
   }
 
   // ===== Online Lyric Switcher Modal =====
@@ -1571,6 +1649,21 @@
 
   $('#btn-lrc-switch-bar').addEventListener('click', () => openLyricModal(state.currentTrack));
   $('#btn-overlay-search-lrc').addEventListener('click', () => openLyricModal(state.currentTrack));
+  $('#btn-overlay-edit-meta').addEventListener('click', () => openEditTrackModal(state.currentTrack));
+  $('#btn-close-edit-modal').addEventListener('click', () => $('#edit-track-modal').classList.add('hidden'));
+  $('#btn-cancel-edit-track').addEventListener('click', () => $('#edit-track-modal').classList.add('hidden'));
+  $('#btn-save-edit-track').addEventListener('click', saveEditTrackModal);
+  $('#btn-pick-edit-cover').addEventListener('click', () => $('#edit-cover-file').click());
+  $('#edit-cover-file').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.editingCoverBase64 = String(reader.result || '');
+      $('#edit-cover-preview').src = state.editingCoverBase64;
+    };
+    reader.readAsDataURL(file);
+  });
   $('#btn-close-lrc-modal').addEventListener('click', () => $('#lrc-modal').classList.add('hidden'));
   $('#btn-lrc-research').addEventListener('click', runLyricSearch);
   $('#btn-shortcuts').addEventListener('click', () => $('#shortcuts-modal').classList.remove('hidden'));
@@ -1806,6 +1899,7 @@
     }
     if (e.key === 'Escape') {
       $('#lrc-modal').classList.add('hidden');
+      $('#edit-track-modal').classList.add('hidden');
       $('#shortcuts-modal').classList.add('hidden');
       $('#close-modal').classList.add('hidden');
       $('#queue-drawer').classList.add('hidden');

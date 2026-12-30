@@ -369,6 +369,7 @@
         <div class="lyrics-topbar" data-tauri-drag-region>
           <button id="btn-close-lyrics" class="glass-btn">⌄ 收起全屏 (Esc / L)</button>
           <div class="lyrics-topbar-right">
+            <button id="btn-overlay-edit-meta" class="glass-btn">✎ 编辑歌曲信息</button>
             <button id="btn-overlay-desktop-lrc" class="glass-btn">词 无框桌面歌词</button>
             <button id="btn-overlay-search-lrc" class="glass-btn accent-glass">🔍 换一版歌词 (时长精准对比)</button>
             <div class="win-controls win-controls-glass">
@@ -458,6 +459,48 @@
             <div class="preview-title">歌词内容预览</div>
             <pre id="lrc-preview-text" class="lrc-preview-text">点击左侧任意候选版本查看歌词预览...</pre>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Direct Track Metadata Editor Modal -->
+    <div id="edit-track-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-md">
+        <div class="modal-head">
+          <div>
+            <h3>✎ 编辑歌曲信息</h3>
+            <div id="edit-track-file-info" class="muted-sm"></div>
+          </div>
+          <button class="icon-btn" id="btn-close-edit-modal">✕</button>
+        </div>
+        <div class="edit-meta-grid">
+          <div class="edit-cover-col">
+            <img id="edit-cover-preview" class="edit-cover-preview" alt="" />
+            <input type="file" id="edit-cover-file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+            <button type="button" id="btn-pick-edit-cover" class="secondary-btn btn-sm" style="width:100%">🖼 更换封面</button>
+          </div>
+          <div class="edit-fields-col">
+            <label class="edit-field">
+              <span>歌曲名称</span>
+              <input type="text" id="edit-title" placeholder="请输入歌名" />
+            </label>
+            <label class="edit-field">
+              <span>歌手 / 艺术家</span>
+              <input type="text" id="edit-artist" placeholder="请输入歌手名" />
+            </label>
+            <label class="edit-field">
+              <span>所属专辑</span>
+              <input type="text" id="edit-album" placeholder="选填，例如：单曲" />
+            </label>
+            <label class="checkbox-label" style="font-size:12.5px; margin-top:4px">
+              <input type="checkbox" id="edit-rename-file" checked />
+              <span>同步重命名本地文件及同名 .lrc 歌词为「歌手 - 歌名」</span>
+            </label>
+          </div>
+        </div>
+        <div class="edit-modal-actions">
+          <button id="btn-cancel-edit-track" class="secondary-btn">取消</button>
+          <button id="btn-save-edit-track" class="primary-btn">✓ 保存并写入本地标签</button>
         </div>
       </div>
     </div>

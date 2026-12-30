@@ -465,6 +465,194 @@ async fn pick_folder(initial_dir: Option<String>) -> Option<String> {
     .flatten()
 }
 
+#[derive(Debug, Deserialize)]
+struct EditTrackReq {
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    rename_file: bool,
+    cover_base64: Option<String>,
+}
+
+#[tauri::command]
+async fn edit_track_metadata(
+    req: EditTrackReq,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let track = {
+        let tracks = state.tracks.lock().unwrap();
+        tracks
+            .iter()
+            .find(|t| t.id == req.id)
+            .cloned()
+            .ok_or_else(|| "找不到该歌曲".to_string())?
+    };
+
+    let new_title = req.title.trim().to_string();
+    let new_artist = req.artist.trim().to_string();
+    let new_album = req.album.trim().to_string();
+    if new_title.is_empty() {
+        return Err("歌名不能为空".to_string());
+    }
+
+    let old_path = PathBuf::from(&track.path);
+    let old_low = track.path.to_lowercase();
+    let cur_status = state.audio.status();
+    let is_active = state.audio.current_path().to_lowercase() == old_low;
+    let was_playing = is_active && cur_status.playing;
+    let resume_pos = cur_status.current_time;
+
+    if is_active {
+        state.audio.stop();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    let cov_jpeg = if let Some(b64_raw) = req.cover_base64.as_deref() {
+        let pure = b64_raw.split(',').last().unwrap_or(b64_raw).trim();
+        if !pure.is_empty() {
+            use base64::Engine;
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(pure)
+                .map_err(|e| format!("封面图片解码失败: {}", e))?;
+            Some(
+                library::normalize_cover_jpeg(&decoded)
+                    .ok_or_else(|| "无法解析所选图片格式（支持 JPG/PNG/WebP）".to_string())?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    library::write_audio_metadata(
+        &old_path,
+        &new_title,
+        &new_artist,
+        &new_album,
+        cov_jpeg.as_deref(),
+    )
+    .map_err(|e| format!("写入音频标签失败: {}", e))?;
+
+    let mut final_path = old_path.clone();
+    let mut renamed = false;
+    if req.rename_file {
+        let safe_ti = library::sanitize_filename_part(&new_title);
+        let safe_ar = library::sanitize_filename_part(&new_artist);
+        let new_name = if !safe_ar.is_empty() && safe_ar != "未知艺术家" {
+            format!("{} - {}{}", safe_ar, safe_ti, track.ext)
+        } else {
+            format!("{}{}", safe_ti, track.ext)
+        };
+        if let Some(parent) = old_path.parent() {
+            let target = parent.join(&new_name);
+            if target.to_string_lossy().to_lowercase() != old_low {
+                if target.exists() {
+                    return Err(format!("目标文件名已存在：{}", new_name));
+                }
+                let old_lrc = old_path.with_extension("lrc");
+                std::fs::rename(&old_path, &target)
+                    .map_err(|e| format!("重命名音频文件失败: {}", e))?;
+                if old_lrc.exists() {
+                    let new_lrc = target.with_extension("lrc");
+                    if !new_lrc.exists() {
+                        let _ = std::fs::rename(old_lrc, new_lrc);
+                    }
+                }
+                final_path = target;
+                renamed = true;
+            }
+        }
+    }
+
+    let old_tid = track.id.clone();
+    let new_tid = library::track_id_for(&final_path);
+    if cov_jpeg.is_some() || renamed {
+        library::invalidate_cover_cache(&state.data_dir, &old_tid);
+        library::invalidate_cover_cache(&state.data_dir, &new_tid);
+    }
+
+    if new_tid != old_tid {
+        let mut ud = state.user_data.lock().unwrap();
+        for x in &mut ud.favorites {
+            if *x == old_tid {
+                *x = new_tid.clone();
+            }
+        }
+        for x in &mut ud.recent {
+            if *x == old_tid {
+                *x = new_tid.clone();
+            }
+        }
+        for pl in &mut ud.playlists {
+            for x in &mut pl.track_ids {
+                if *x == old_tid {
+                    *x = new_tid.clone();
+                }
+            }
+        }
+        if ud.settings.last_track_id == old_tid {
+            ud.settings.last_track_id = new_tid.clone();
+        }
+        let _ = store::save_user_data(&state.data_dir, &ud);
+    }
+
+    {
+        let mut hist = state.downloads.lock().unwrap();
+        let mut changed = false;
+        for d in hist.iter_mut() {
+            if d.path.to_lowercase() == old_low {
+                d.path = final_path.to_string_lossy().to_string();
+                d.filename = final_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&d.filename)
+                    .to_string();
+                d.title = new_title.clone();
+                d.artist = new_artist.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            store::save_download_history(&state.data_dir, &hist);
+        }
+    }
+
+    let dirs = state.user_data.lock().unwrap().music_dirs.clone();
+    let fresh = library::scan_library(&state.data_dir, &dirs);
+    let updated = fresh
+        .iter()
+        .find(|t| t.id == new_tid)
+        .cloned()
+        .or_else(|| library::read_track_meta(&final_path, None));
+    *state.tracks.lock().unwrap() = fresh;
+
+    if is_active {
+        if let Some(ref tr) = updated {
+            state.audio.play_track(
+                tr.id.clone(),
+                tr.path.clone(),
+                tr.duration,
+                tr.needs_ffmpeg,
+                was_playing,
+            );
+            if resume_pos > 0.5 {
+                state.audio.seek(resume_pos);
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "old_id": old_tid,
+        "new_id": new_tid,
+        "renamed": renamed,
+        "cover_updated": cov_jpeg.is_some(),
+        "track": updated
+    }))
+}
+
 #[tauri::command]
 async fn delete_local_track(
     path: String,
@@ -1141,6 +1329,7 @@ fn main() {
             set_download_dir,
             open_folder_in_explorer,
             pick_folder,
+            edit_track_metadata,
             delete_local_track,
             manage_sites,
             open_site_window,

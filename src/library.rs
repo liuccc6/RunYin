@@ -838,6 +838,20 @@ pub fn get_dominant_color(data_dir: &Path, tid: &str, audio_path: &Path) -> [u8;
     [105, 92, 185]
 }
 
+pub fn invalidate_cover_cache(data_dir: &Path, tid: &str) {
+    let cache_dir = data_dir.join("cache").join("covers");
+    for name in [
+        format!("{}.jpg", tid),
+        format!("{}_sm.jpg", tid),
+        format!("{}.color.json", tid),
+    ] {
+        let p = cache_dir.join(name);
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
 pub fn normalize_cover_jpeg(raw: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(raw).ok()?;
     let resized = img.resize(600, 600, FilterType::Lanczos3).to_rgb8();
