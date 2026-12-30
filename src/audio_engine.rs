@@ -11,11 +11,11 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
@@ -48,6 +48,8 @@ pub struct PlaybackStatus {
     pub muted: bool,
     pub device_name: String,
     pub ended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 enum EngineCmd {
@@ -78,6 +80,7 @@ struct SharedState {
     out_channels: AtomicU32,
     current_track: Mutex<CurrentTrackInfo>,
     active_device: Mutex<String>,
+    last_error: Mutex<Option<String>>,
 }
 
 #[derive(Default, Clone)]
@@ -109,6 +112,7 @@ impl AudioEngine {
             out_channels: AtomicU32::new(2),
             current_track: Mutex::new(CurrentTrackInfo::default()),
             active_device: Mutex::new(String::new()),
+            last_error: Mutex::new(None),
         });
 
         let (tx, rx) = mpsc::channel::<EngineCmd>();
@@ -239,6 +243,8 @@ impl AudioEngine {
             }
         }
 
+        let error = self.shared.last_error.lock().unwrap().take();
+
         PlaybackStatus {
             track_id: track.track_id,
             playing: self.shared.playing.load(Ordering::Relaxed),
@@ -248,6 +254,7 @@ impl AudioEngine {
             muted: self.shared.muted.load(Ordering::Relaxed),
             device_name: self.shared.active_device.lock().unwrap().clone(),
             ended,
+            error,
         }
     }
 }
@@ -425,6 +432,7 @@ fn audio_controller_loop(
                 shared.playing.store(false, Ordering::SeqCst);
                 shared.eof.store(false, Ordering::SeqCst);
                 shared.ended_notified.store(false, Ordering::SeqCst);
+                *shared.last_error.lock().unwrap() = None;
                 shared.played_frames.store(0, Ordering::SeqCst);
                 shared
                     .seek_origin_ms
@@ -462,6 +470,7 @@ fn audio_controller_loop(
                 shared.playing.store(false, Ordering::SeqCst);
                 shared.eof.store(false, Ordering::SeqCst);
                 shared.ended_notified.store(false, Ordering::SeqCst);
+                *shared.last_error.lock().unwrap() = None;
                 shared.played_frames.store(0, Ordering::SeqCst);
                 shared
                     .seek_origin_ms
@@ -594,8 +603,12 @@ fn decode_worker(
         }
     };
 
-    if ok && shared.generation.load(Ordering::Relaxed) == gen {
-        shared.eof.store(true, Ordering::SeqCst);
+    if shared.generation.load(Ordering::Relaxed) == gen {
+        if ok {
+            shared.eof.store(true, Ordering::SeqCst);
+        } else {
+            shared.playing.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -778,6 +791,116 @@ fn decode_via_symphonia(
 
 /// Universal Lossless FFmpeg PCM Pipe
 /// Handles DTS-WAV / AC3-WAV, APE, 64-bit float WAV, >2ch surround WAV, DSD, WV, TAK, TTA, WMA
+static FFMPEG_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+fn probe_exe_works(candidate: &Path) -> bool {
+    let mut cmd = Command::new(candidate);
+    cmd.arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn read_registry_user_path_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", r"HKCU\Environment", "/v", "Path"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = cmd.output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if let Some(pos) = line.find("REG_") {
+                let rest = &line[pos..];
+                if let Some(sp) = rest.find(char::is_whitespace) {
+                    let val = rest[sp..].trim();
+                    for seg in val.split(';') {
+                        let s = seg.trim().trim_matches('"');
+                        if !s.is_empty() {
+                            dirs.push(PathBuf::from(s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Robustly locate ffmpeg.exe even when RunYin is launched from Explorer, Start Menu,
+/// elevated UAC admin context, or installed in C:\Program Files\RunYin\
+pub fn resolve_ffmpeg_exe() -> Option<PathBuf> {
+    FFMPEG_BIN
+        .get_or_init(|| {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+
+            // 1. Bundled right next to RunYin.exe (highest priority)
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("ffmpeg.exe"));
+                    candidates.push(dir.join("bin").join("ffmpeg.exe"));
+                    candidates.push(dir.join("ffmpeg").join("ffmpeg.exe"));
+                }
+            }
+
+            // 2. Bare "ffmpeg" from current process PATH
+            if probe_exe_works(Path::new("ffmpeg")) {
+                return Some(PathBuf::from("ffmpeg"));
+            }
+
+            // 3. Common Windows package manager & standard install paths (works even under elevated UAC!)
+            let mut profile_dirs: Vec<PathBuf> = Vec::new();
+            if let Ok(p) = std::env::var("USERPROFILE") {
+                profile_dirs.push(PathBuf::from(p));
+            }
+            if let Ok(la) = std::env::var("LOCALAPPDATA") {
+                let lap = PathBuf::from(&la);
+                candidates.push(lap.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe"));
+                // Scan WinGet Packages for Gyan.FFmpeg / BtbN.FFmpeg directly (bypassing symlink issues)
+                let pkg_dir = lap.join("Microsoft").join("WinGet").join("Packages");
+                if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
+                    for ent in rd.flatten() {
+                        let nm = ent.file_name().to_string_lossy().to_lowercase();
+                        if nm.contains("ffmpeg") {
+                            for sub in walkdir::WalkDir::new(ent.path()).max_depth(4).into_iter().flatten() {
+                                if sub.file_name().to_string_lossy().eq_ignore_ascii_case("ffmpeg.exe") {
+                                    candidates.push(sub.into_path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for prof in &profile_dirs {
+                candidates.push(prof.join("scoop").join("shims").join("ffmpeg.exe"));
+                candidates.push(prof.join("AppData").join("Local").join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe"));
+            }
+            candidates.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"));
+            candidates.push(PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"));
+            candidates.push(PathBuf::from(r"D:\ffmpeg\bin\ffmpeg.exe"));
+
+            // 4. HKCU\Environment Path registry fallback
+            #[cfg(windows)]
+            for d in read_registry_user_path_dirs() {
+                candidates.push(d.join("ffmpeg.exe"));
+            }
+
+            for c in candidates {
+                if c.is_file() && probe_exe_works(&c) {
+                    return Some(c);
+                }
+            }
+            None
+        })
+        .clone()
+}
+
 fn decode_via_ffmpeg(
     path: &str,
     start_sec: f64,
@@ -785,15 +908,29 @@ fn decode_via_ffmpeg(
     gen: u64,
     shared: &SharedState,
 ) -> bool {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-v", "error"]);
+    let ffmpeg_bin = match resolve_ffmpeg_exe() {
+        Some(b) => b,
+        None => {
+            *shared.last_error.lock().unwrap() = Some(
+                "播放 APE / DTS / DSD 格式需要 FFmpeg 解码器，请安装 FFmpeg 或将 ffmpeg.exe 放到润音安装目录".to_string(),
+            );
+            return false;
+        }
+    };
+
+    let mut cmd = Command::new(&ffmpeg_bin);
+    cmd.args(["-v", "error", "-nostdin"]);
     if start_sec > 0.05 {
         cmd.args(["-ss", &format!("{:.3}", start_sec)]);
     }
     cmd.args([
         "-i",
         path,
+        "-map",
+        "0:a:0",
         "-vn",
+        "-sn",
+        "-dn",
         "-ac",
         "2",
         "-ar",
@@ -806,7 +943,7 @@ fn decode_via_ffmpeg(
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stderr(Stdio::piped());
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -814,7 +951,7 @@ fn decode_via_ffmpeg(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("[RunYin Audio] Failed to spawn ffmpeg: {}", e);
+            *shared.last_error.lock().unwrap() = Some(format!("启动 FFmpeg 解码失败: {}", e));
             return false;
         }
     };
@@ -826,10 +963,12 @@ fn decode_via_ffmpeg(
             return false;
         }
     };
+    let mut stderr_pipe = child.stderr.take();
 
     let mut raw = [0u8; 16384];
     let mut leftover = Vec::<u8>::new();
     let mut floats = Vec::<f32>::with_capacity(4096);
+    let mut total_pushed: usize = 0;
 
     loop {
         if shared.generation.load(Ordering::Relaxed) != gen {
@@ -848,6 +987,7 @@ fn decode_via_ffmpeg(
                         floats.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                     }
                     leftover.drain(..usable);
+                    total_pushed += floats.len();
                     if !push_stereo_samples(&floats, gen, shared) {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -859,7 +999,23 @@ fn decode_via_ffmpeg(
         }
     }
 
-    let _ = child.wait();
+    let status = child.wait();
+    if total_pushed == 0 && shared.generation.load(Ordering::Relaxed) == gen {
+        let mut err_txt = String::new();
+        if let Some(ref mut se) = stderr_pipe {
+            let _ = se.read_to_string(&mut err_txt);
+        }
+        let msg = if !err_txt.trim().is_empty() {
+            format!("音频解码失败：{}", err_txt.trim().lines().next().unwrap_or(""))
+        } else {
+            format!(
+                "未能解码该音频文件（FFmpeg 退出码：{:?}）",
+                status.ok().and_then(|s| s.code())
+            )
+        };
+        *shared.last_error.lock().unwrap() = Some(msg);
+        return false;
+    }
     true
 }
 

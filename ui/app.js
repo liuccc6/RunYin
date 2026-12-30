@@ -1126,12 +1126,18 @@
     $$('.eq-bars').forEach(el => el.classList.toggle('paused', !state.playing));
   }
 
+  const MODE_ICONS = {
+    order: `<svg class="mode-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+    shuffle: `<svg class="mode-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>`,
+    repeat_one: `<svg class="mode-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><text x="12" y="15.2" text-anchor="middle" font-size="9.5" font-weight="800" fill="currentColor" stroke="none">1</text></svg>`,
+  };
+
   function updateModeButton() {
     const mode = state.userData.settings?.play_mode || 'order';
     const btn = $('#btn-mode');
-    if (mode === 'shuffle') { btn.textContent = '⇄'; btn.title = '播放模式：随机播放'; btn.classList.add('active'); }
-    else if (mode === 'repeat_one') { btn.textContent = '↺1'; btn.title = '播放模式：单曲循环'; btn.classList.add('active'); }
-    else { btn.textContent = '↻'; btn.title = '播放模式：列表顺序'; btn.classList.remove('active'); }
+    if (mode === 'shuffle') { btn.innerHTML = MODE_ICONS.shuffle; btn.title = '播放模式：随机播放'; btn.classList.add('active'); }
+    else if (mode === 'repeat_one') { btn.innerHTML = MODE_ICONS.repeat_one; btn.title = '播放模式：单曲循环'; btn.classList.add('active'); }
+    else { btn.innerHTML = MODE_ICONS.order; btn.title = '播放模式：列表循环'; btn.classList.remove('active'); }
   }
 
   async function cyclePlayMode() {
@@ -1414,6 +1420,9 @@
   listen('playback-tick', (ev) => {
     const st = ev.payload;
     if (!st) return;
+    if (st.error) {
+      toast('⚠️ ' + st.error);
+    }
     // Ignore stale ticks from previous track right after rapid switching
     if (state.currentTrack && st.track_id && st.track_id !== state.currentTrack.id) return;
     const wasPlaying = state.playing;
